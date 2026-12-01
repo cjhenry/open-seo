@@ -5,7 +5,11 @@ import {
   toPublishedLivePosts,
   type PostizPostRecord,
 } from "./postiz";
-import { formatCaymanDateTime, toUpcomingPosts } from "./postizUpcoming";
+import {
+  formatCaymanDateTime,
+  toUpcomingPosts,
+  upcomingFetchWindow,
+} from "./postizUpcoming";
 
 const published = (
   overrides: Partial<PostizPostRecord> = {},
@@ -216,6 +220,26 @@ describe("upcoming Postiz posts", () => {
     expect(posts[0]?.linkUrl).toBe(
       "https://www.facebook.com/example/posts/queued",
     );
+  });
+});
+
+describe("upcoming fetch window", () => {
+  it("uses one Postiz query for every instant in a five-minute bucket", () => {
+    const bucketMs = 5 * 60 * 1000;
+    const early = upcomingFetchWindow(
+      new Date("2026-12-01T13:00:00.000Z"),
+      bucketMs,
+    );
+    const later = upcomingFetchWindow(
+      new Date("2026-12-01T13:04:59.000Z"),
+      bucketMs,
+    );
+
+    expect(later).toEqual(early);
+    expect(early).toEqual({
+      startIso: "2026-12-01T13:00:00.000Z",
+      endIso: "2026-12-31T13:05:00.000Z",
+    });
   });
 });
 

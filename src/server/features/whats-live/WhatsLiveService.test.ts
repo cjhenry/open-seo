@@ -140,7 +140,7 @@ describe("WhatsLiveService", () => {
   });
 
   it("reads drafts and scheduled posts for the next 30 days", async () => {
-    const now = new Date("2026-12-01T13:00:00.000Z");
+    const now = new Date("2026-12-01T13:02:30.000Z");
     fetchMock.mockResolvedValue(
       Response.json({
         posts: [
@@ -169,6 +169,16 @@ describe("WhatsLiveService", () => {
             content: "Published",
             publishDate: "2026-12-01T20:00:00.000Z",
             state: "PUBLISHED",
+            integration: {
+              providerIdentifier: "facebook",
+              name: "ICT 365",
+            },
+          },
+          {
+            id: "just-passed",
+            content: "Already due",
+            publishDate: "2026-12-01T13:01:00.000Z",
+            state: "QUEUE",
             integration: {
               providerIdentifier: "facebook",
               name: "ICT 365",
@@ -204,11 +214,19 @@ describe("WhatsLiveService", () => {
     );
     const url = new URL(requestUrl(fetchMock.mock.calls[0]?.[0] ?? ""));
     expect(url.pathname).toBe("/api/public/v1/posts");
-    expect(url.searchParams.get("startDate")).toBe(now.toISOString());
-    expect(url.searchParams.get("endDate")).toBe(
-      new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-    );
+    expect(url.searchParams.get("startDate")).toBe("2026-12-01T13:00:00.000Z");
+    expect(url.searchParams.get("endDate")).toBe("2026-12-31T13:05:00.000Z");
+    expect(result.range).toEqual({
+      startIso: "2026-12-01T13:02:30.000Z",
+      endIso: "2026-12-31T13:02:30.000Z",
+    });
     expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("GET");
+
+    await WhatsLiveService.listUpcoming({
+      now: new Date("2026-12-01T13:04:00.000Z"),
+    });
+    const again = new URL(requestUrl(fetchMock.mock.calls[1]?.[0] ?? ""));
+    expect(again.search).toBe(url.search);
   });
 
   it("shows the office draft fixtures without calling Postiz", async () => {

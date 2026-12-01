@@ -74,7 +74,7 @@ export function toUpcomingPosts(
   );
 }
 
-/** Inclusive UTC window the Upcoming query sends to Postiz. */
+/** Exact inclusive window shown to the reader, from `now` through 30 days. */
 export function upcomingWindow(now: Date): {
   startIso: string;
   endIso: string;
@@ -82,6 +82,25 @@ export function upcomingWindow(now: Date): {
   return {
     startIso: now.toISOString(),
     endIso: new Date(now.getTime() + UPCOMING_HORIZON_MS).toISOString(),
+  };
+}
+
+/**
+ * Postiz query window rounded to `bucketMs`, so requests in the same bucket
+ * share one cache entry. The fetch is slightly wider than `upcomingWindow`;
+ * callers still drop posts outside the exact window.
+ */
+export function upcomingFetchWindow(
+  now: Date,
+  bucketMs: number,
+): { startIso: string; endIso: string } {
+  const bucket = Math.floor(bucketMs);
+  const start =
+    bucket > 0 ? Math.floor(now.getTime() / bucket) * bucket : now.getTime();
+  const end = start + UPCOMING_HORIZON_MS + (bucket > 0 ? bucket : 0);
+  return {
+    startIso: new Date(start).toISOString(),
+    endIso: new Date(end).toISOString(),
   };
 }
 

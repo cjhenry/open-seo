@@ -9,10 +9,12 @@ import {
 } from "@/shared/postiz";
 import {
   toUpcomingPosts,
+  upcomingFetchWindow,
   upcomingWindow,
   type UpcomingPost,
 } from "@/shared/postizUpcoming";
 import {
+  POSTIZ_LIST_CACHE_MS,
   PostizRequestError,
   fetchPostizPosts,
   postizPublicRoot,
@@ -155,12 +157,17 @@ export const WhatsLiveService = {
 
     try {
       const previewOrigin = new URL(config.apiRoot).origin;
+      const fetchWindow = upcomingFetchWindow(now, POSTIZ_LIST_CACHE_MS);
       return upcomingResult(
         "ok",
         "live",
         range,
         toUpcomingPosts(
-          await fetchPostizPosts(config, range.startIso, range.endIso),
+          await fetchPostizPosts(
+            config,
+            fetchWindow.startIso,
+            fetchWindow.endIso,
+          ),
           {
             now,
             previewOrigin,

@@ -3,7 +3,8 @@ import { readBoundedText } from "@/server/lib/scrape";
 import type { PostizPostRecord } from "@/shared/postiz";
 
 const REQUEST_TIMEOUT_MS = 15_000;
-const CACHE_MS = 5 * 60 * 1000;
+/** List responses are reused for this long. Upcoming queries bucket to it. */
+export const POSTIZ_LIST_CACHE_MS = 5 * 60 * 1000;
 const CACHE_LIMIT = 24;
 
 const rawPostSchema = z.object({
@@ -143,7 +144,7 @@ function readCache(key: string): PostizPostRecord[] | null {
   // Vitest reuses this module, so a cached month would leak between tests.
   if (process.env.VITEST) return null;
   const hit = cache.get(key);
-  if (!hit || Date.now() - hit.at > CACHE_MS) return null;
+  if (!hit || Date.now() - hit.at > POSTIZ_LIST_CACHE_MS) return null;
   return hit.records;
 }
 
