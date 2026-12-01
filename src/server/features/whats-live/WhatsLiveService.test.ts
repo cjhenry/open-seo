@@ -58,6 +58,7 @@ describe("WhatsLiveService", () => {
     expect(result.status).toBe("ok");
     expect(result.source).toBe("live");
     expect(result.posts.map((post) => post.id)).toEqual(["live-1"]);
+    expect(result.planned.map((post) => post.id)).toEqual(["draft-1"]);
     expect(fetchMock).toHaveBeenCalledOnce();
     const [input, init] = fetchMock.mock.calls[0] ?? [];
     const url = new URL(requestUrl(input));
@@ -110,6 +111,12 @@ describe("WhatsLiveService", () => {
       "fixture-x",
       "fixture-linkedin",
       "fixture-facebook",
+      "fixture-day-one",
+    ]);
+    expect(result.planned.map((post) => post.id)).toEqual([
+      "fixture-draft",
+      "cmx4qiy0w0006lmajjdvxpghr",
+      "cmx4oqj5w0000lmaj1n4c09n0",
     ]);
     expect(
       result.posts.find((post) => post.id === "fixture-facebook")

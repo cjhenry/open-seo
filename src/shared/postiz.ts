@@ -149,10 +149,10 @@ export function calendarMonth(
     month,
     timeZone,
     label: new Intl.DateTimeFormat("en-US", {
-      timeZone,
+      timeZone: "UTC",
       month: "long",
       year: "numeric",
-    }).format(startInstant),
+    }).format(new Date(Date.UTC(year, monthNumber - 1, 1, 12))),
     cells,
     startIso: startInstant.toISOString(),
     endIso: new Date(endInstant.getTime() - 1).toISOString(),

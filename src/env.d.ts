@@ -134,7 +134,7 @@ declare namespace Cloudflare {
 
     // What's live calendar. POSTIZ_API_URL is the Postiz API root
     // (https://host/api). POSTIZ_WORK_API_KEY is the existing Postiz work key.
-    // Upcoming drafts use the same GET /posts call.
+    // The calendar reads every state from the same GET /posts call.
     POSTIZ_API_URL?: string;
     POSTIZ_WORK_API_KEY?: string;
     // When the work key is unset, "true" shows sample posts instead of an empty calendar.

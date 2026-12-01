@@ -5,7 +5,6 @@ import { PageHeader } from "@/client/components/PageHeader";
 import { EmptyState } from "@/client/components/EmptyState";
 import { QueryError } from "@/client/components/QueryState";
 import { Button } from "@/client/components/ui/button";
-import { Switch } from "@/client/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/client/components/ui/tabs";
 import {
   Alert,
@@ -18,7 +17,7 @@ import {
 } from "@/client/features/whats-live/whatsLiveQueries";
 import {
   countByDay,
-  countUpcomingByDay,
+  countPlannedByDay,
   DayList,
   MonthGrid,
   resolveSelected,
@@ -41,7 +40,6 @@ export function WhatsLivePage() {
   const [month, setMonth] = useState(() => currentMonthKey(timeZone));
   const [picked, setPicked] = useState<string | null>(null);
   const [view, setView] = useState<"live" | "upcoming">("live");
-  const [showUpcoming, setShowUpcoming] = useState(false);
   const calendar = calendarMonth(month, timeZone);
   const postsQuery = useQuery({
     ...whatsLiveQueryOptions(month, timeZone),
@@ -49,22 +47,22 @@ export function WhatsLivePage() {
   });
   const upcomingQuery = useQuery({
     ...whatsLiveUpcomingQueryOptions(),
-    enabled: view === "upcoming" || showUpcoming,
+    enabled: view === "upcoming",
   });
   const posts = postsQuery.data?.status === "ok" ? postsQuery.data.posts : [];
+  const planned =
+    postsQuery.data?.status === "ok" ? postsQuery.data.planned : [];
   const upcoming =
     upcomingQuery.data?.status === "ok" ? upcomingQuery.data.posts : [];
   const selected = resolveSelected(calendar, picked, timeZone);
   const dayPosts = posts.filter(
     (post) => dayKey(post.publishDate, timeZone) === selected,
   );
-  const dayUpcoming = showUpcoming
-    ? upcoming.filter((post) => dayKey(post.publishDate, timeZone) === selected)
-    : [];
+  const dayPlanned = planned.filter(
+    (post) => dayKey(post.publishDate, timeZone) === selected,
+  );
   const counts = countByDay(posts, timeZone);
-  const upcomingCounts = showUpcoming
-    ? countUpcomingByDay(upcoming, timeZone)
-    : undefined;
+  const plannedCounts = countPlannedByDay(planned, timeZone);
 
   return (
     <div className="h-full overflow-auto px-4 py-4 pb-24 md:px-6 md:py-6 md:pb-8">
@@ -73,7 +71,7 @@ export function WhatsLivePage() {
           title="What's live"
           description={
             view === "live"
-              ? `Published social posts. Times shown in ${timeZone}.`
+              ? `Published posts, drafts, scheduled posts, and errors on one calendar. Times shown in ${timeZone}. Read-only.`
               : `Drafts and scheduled posts for the next 30 days. Times shown in ${CAYMAN_TIME_ZONE}. Read-only.`
           }
           actions={
@@ -125,7 +123,7 @@ export function WhatsLivePage() {
           }}
         >
           <TabsList aria-label="What's live">
-            <TabsTrigger value="live">Live</TabsTrigger>
+            <TabsTrigger value="live">Calendar</TabsTrigger>
             <TabsTrigger value="upcoming">Upcoming</TabsTrigger>
           </TabsList>
           {view === "upcoming" ? (
@@ -133,7 +131,7 @@ export function WhatsLivePage() {
           ) : postsQuery.isError ? (
             <QueryError
               error={postsQuery.error}
-              fallback="Couldn't load published posts."
+              fallback="Couldn't load posts."
               onRetry={() => void postsQuery.refetch()}
             />
           ) : postsQuery.data?.status === "unconfigured" ? (
@@ -144,7 +142,7 @@ export function WhatsLivePage() {
           ) : postsQuery.data?.status === "error" ? (
             <EmptyState
               kind="error"
-              title="Couldn't load published posts"
+              title="Couldn't load posts"
               description={postsQuery.data.message}
               action={
                 <Button
@@ -157,39 +155,22 @@ export function WhatsLivePage() {
               }
             />
           ) : calendar ? (
-            <div className="space-y-3">
-              <div className="flex items-center justify-end gap-2">
-                <label
-                  htmlFor="show-upcoming-calendar"
-                  className="text-sm text-muted-foreground"
-                >
-                  Show drafts and scheduled
-                </label>
-                <Switch
-                  id="show-upcoming-calendar"
-                  checked={showUpcoming}
-                  onCheckedChange={setShowUpcoming}
-                  aria-label="Show drafts and scheduled posts on the calendar"
-                />
-              </div>
-              <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(18rem,0.85fr)]">
-                <MonthGrid
-                  calendar={calendar}
-                  selected={selected}
-                  counts={counts}
-                  upcomingCounts={upcomingCounts}
-                  pending={postsQuery.isPending}
-                  upcomingPending={showUpcoming && upcomingQuery.isPending}
-                  onSelect={setPicked}
-                />
-                <DayList
-                  day={selected}
-                  timeZone={timeZone}
-                  posts={dayPosts}
-                  upcoming={showUpcoming ? dayUpcoming : undefined}
-                  pending={postsQuery.isPending}
-                />
-              </div>
+            <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(18rem,0.85fr)]">
+              <MonthGrid
+                calendar={calendar}
+                selected={selected}
+                counts={counts}
+                plannedCounts={plannedCounts}
+                pending={postsQuery.isPending}
+                onSelect={setPicked}
+              />
+              <DayList
+                day={selected}
+                timeZone={timeZone}
+                posts={dayPosts}
+                planned={dayPlanned}
+                pending={postsQuery.isPending}
+              />
             </div>
           ) : null}
         </Tabs>

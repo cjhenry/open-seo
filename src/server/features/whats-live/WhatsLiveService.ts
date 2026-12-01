@@ -8,6 +8,7 @@ import {
   type PostizPostRecord,
 } from "@/shared/postiz";
 import {
+  toPlannedPosts,
   toUpcomingPosts,
   upcomingFetchWindow,
   upcomingWindow,
@@ -26,6 +27,8 @@ type WhatsLiveResult = {
   month: string;
   timeZone: string;
   posts: LivePost[];
+  /** Drafts, scheduled posts, and errors in the same month window. */
+  planned: UpcomingPost[];
   message: string | null;
 };
 
@@ -57,50 +60,55 @@ export const WhatsLiveService = {
         month: input.month,
         timeZone: input.timeZone,
         posts: [],
+        planned: [],
         message: "Choose a valid month and time zone.",
       };
     }
 
     const config = await readConfig();
     if (config.mode === "invalid-url") {
-      return result(month, "error", "error", [], postizUrlMessage());
+      return emptyResult(month, "error", "error", postizUrlMessage());
     }
     if (config.mode === "incomplete") {
-      return result(
+      return emptyResult(
         month,
         "error",
         "error",
-        [],
         "Set both POSTIZ_API_URL and POSTIZ_WORK_API_KEY. The key is the existing Postiz work key.",
       );
     }
     if (config.mode === "unconfigured") {
-      return result(
+      return emptyResult(
         month,
         "unconfigured",
         "unconfigured",
-        [],
         "Set POSTIZ_API_URL and POSTIZ_WORK_API_KEY to read published posts.",
       );
     }
     if (config.mode === "fixture") {
-      return result(month, "ok", "fixture", fixturePosts(month), null);
+      const records = fixtureRecords(month);
+      return result(month, "ok", "fixture", {
+        posts: toPublishedLivePosts(records),
+        planned: plannedInMonth(records, month, FIXTURE_PREVIEW_ORIGIN),
+        message: null,
+      });
     }
 
     try {
-      return result(
-        month,
-        "ok",
-        "live",
-        toPublishedLivePosts(
-          await fetchPostizPosts(config, month.startIso, month.endIso),
-        ),
-        null,
+      const records = await fetchPostizPosts(
+        config,
+        month.startIso,
+        month.endIso,
       );
+      return result(month, "ok", "live", {
+        posts: toPublishedLivePosts(records),
+        planned: plannedInMonth(records, month, new URL(config.apiRoot).origin),
+        message: null,
+      });
     } catch (error) {
       const message = postizErrorMessage(error);
       console.warn(`[whats-live] ${message}`);
-      return result(month, "error", "error", [], message);
+      return emptyResult(month, "error", "error", message);
     }
   },
 
@@ -203,7 +211,7 @@ async function readConfig(): Promise<
   return { mode: "unconfigured" };
 }
 
-function fixturePosts(month: CalendarMonth): LivePost[] {
+function fixtureRecords(month: CalendarMonth): PostizPostRecord[] {
   const [year, monthNumber] = month.month.split("-").map(Number);
   const at = (day: number, hour: number) =>
     zonedTimeToUtc({
@@ -214,7 +222,17 @@ function fixturePosts(month: CalendarMonth): LivePost[] {
       minute: 0,
       timeZone: month.timeZone,
     }).toISOString();
-  return toPublishedLivePosts([
+  return [
+    {
+      id: "fixture-day-one",
+      state: "PUBLISHED",
+      publishDate: at(1, 9),
+      content: "Already live: a short note from the office.",
+      releaseUrl: "https://www.facebook.com/example/posts/day-one",
+      settings: null,
+      provider: "facebook",
+      channelName: "Example Page",
+    },
     {
       id: "fixture-facebook",
       state: "PUBLISHED",
@@ -252,13 +270,26 @@ function fixturePosts(month: CalendarMonth): LivePost[] {
       id: "fixture-draft",
       state: "DRAFT",
       publishDate: at(3, 11),
-      content: "This draft must not appear on the calendar.",
+      content: "A draft for later in the week.",
       releaseUrl: null,
       settings: null,
       provider: "facebook",
       channelName: "Example Page",
     },
-  ]);
+    ...fixtureUpcomingRecords(),
+  ];
+}
+
+function plannedInMonth(
+  records: PostizPostRecord[],
+  month: CalendarMonth,
+  previewOrigin: string,
+): UpcomingPost[] {
+  return toPlannedPosts(records, {
+    start: new Date(month.startIso),
+    end: new Date(month.endIso),
+    previewOrigin,
+  });
 }
 
 /** Office drafts used when Postiz cannot be reached and fixtures are on. */
@@ -300,17 +331,32 @@ function result(
   month: CalendarMonth,
   status: WhatsLiveResult["status"],
   source: WhatsLiveResult["source"],
-  posts: LivePost[],
-  message: string | null,
+  fields: {
+    posts: LivePost[];
+    planned: UpcomingPost[];
+    message: string | null;
+  },
 ): WhatsLiveResult {
   return {
     status,
     source,
     month: month.month,
     timeZone: month.timeZone,
-    posts,
-    message,
+    ...fields,
   };
+}
+
+function emptyResult(
+  month: CalendarMonth,
+  status: WhatsLiveResult["status"],
+  source: WhatsLiveResult["source"],
+  message: string,
+): WhatsLiveResult {
+  return result(month, status, source, {
+    posts: [],
+    planned: [],
+    message,
+  });
 }
 
 function upcomingResult(

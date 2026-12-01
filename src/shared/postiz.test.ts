@@ -264,5 +264,6 @@ describe("calendar days", () => {
     expect(november?.startIso).toBe("2026-11-01T05:00:00.000Z");
     expect(november?.cells[0]).toEqual({ date: "2026-11-01", inMonth: true });
     expect(november?.label).toBe("November 2026");
+    expect(calendarMonth("2026-12", "UTC")?.label).toBe("December 2026");
   });
 });

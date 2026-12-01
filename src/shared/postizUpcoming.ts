@@ -38,16 +38,16 @@ const UPCOMING_STATUS: Record<
 };
 
 /**
- * Draft, scheduled, and error posts from `now` through the next 30 days,
- * soonest first. Published posts are left to the live calendar.
+ * Draft, scheduled, and error posts whose publish time falls in
+ * `[start, end]`, soonest first. Published posts are left out.
  */
-export function toUpcomingPosts(
+export function toPlannedPosts(
   records: PostizPostRecord[],
-  options: { now: Date; previewOrigin?: string | null },
+  options: { start: Date; end: Date; previewOrigin?: string | null },
 ): UpcomingPost[] {
-  const start = options.now.getTime();
-  const end = start + UPCOMING_HORIZON_MS;
-  if (Number.isNaN(start)) return [];
+  const start = options.start.getTime();
+  const end = options.end.getTime();
+  if (Number.isNaN(start) || Number.isNaN(end)) return [];
   const posts: UpcomingPost[] = [];
   for (const record of records) {
     const status = UPCOMING_STATUS[record.state.trim().toUpperCase()];
@@ -72,6 +72,22 @@ export function toUpcomingPosts(
     (a, b) =>
       a.publishDate.localeCompare(b.publishDate) || a.id.localeCompare(b.id),
   );
+}
+
+/**
+ * Draft, scheduled, and error posts from `now` through the next 30 days,
+ * soonest first.
+ */
+export function toUpcomingPosts(
+  records: PostizPostRecord[],
+  options: { now: Date; previewOrigin?: string | null },
+): UpcomingPost[] {
+  const start = options.now.getTime();
+  return toPlannedPosts(records, {
+    start: options.now,
+    end: new Date(start + UPCOMING_HORIZON_MS),
+    previewOrigin: options.previewOrigin,
+  });
 }
 
 /** Exact inclusive window shown to the reader, from `now` through 30 days. */

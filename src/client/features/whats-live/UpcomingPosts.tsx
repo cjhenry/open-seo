@@ -39,21 +39,29 @@ export function UpcomingPosts({
 
 export function UpcomingCard({
   post,
-  dashed = false,
+  timeZone,
 }: {
   post: UpcomingPost;
-  dashed?: boolean;
+  /** Calendar zone. Omitted on the Upcoming list, which stays in Cayman time. */
+  timeZone?: string;
 }) {
-  const when = formatCaymanDateTime(post.publishDate) ?? post.publishDate;
+  const when = timeZone
+    ? formatInZone(post.publishDate, timeZone)
+    : (formatCaymanDateTime(post.publishDate) ?? post.publishDate);
   const channel =
     post.channel.name && post.channel.name !== post.channel.label
       ? `${post.channel.label} · ${post.channel.name}`
       : post.channel.label;
+  const draft = post.state === "DRAFT";
 
   return (
     <article
-      className={`space-y-3 rounded-xl border bg-card p-4 ${
-        dashed ? "border-dashed border-foreground/30" : "border-border"
+      className={`space-y-3 rounded-xl border p-4 ${
+        draft
+          ? "border-dashed border-foreground/35 bg-muted/40"
+          : post.state === "ERROR"
+            ? "border-destructive/40 bg-card"
+            : "border-border bg-card"
       }`}
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -85,6 +93,20 @@ export function UpcomingCard({
       </p>
     </article>
   );
+}
+
+function formatInZone(iso: string, timeZone: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat(undefined, {
+    timeZone,
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  }).format(date);
 }
 
 function statusVariant(

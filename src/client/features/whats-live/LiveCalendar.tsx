@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { sort } from "remeda";
 import { Button } from "@/client/components/ui/button";
 import { Badge } from "@/client/components/ui/badge";
 import { EmptyState } from "@/client/components/EmptyState";
@@ -18,17 +19,15 @@ export function MonthGrid({
   calendar,
   selected,
   counts,
-  upcomingCounts,
+  plannedCounts,
   pending,
-  upcomingPending,
   onSelect,
 }: {
   calendar: CalendarMonth;
   selected: string | null;
   counts: Map<string, number>;
-  upcomingCounts?: Map<string, number>;
+  plannedCounts: Map<string, PlannedDayCount>;
   pending: boolean;
-  upcomingPending: boolean;
   onSelect: (day: string) => void;
 }) {
   return (
@@ -42,46 +41,30 @@ export function MonthGrid({
       </div>
       <div className="grid grid-cols-7 gap-1">
         {calendar.cells.map((cell) => {
-          const count = counts.get(cell.date) ?? 0;
-          const upcoming = upcomingCounts?.get(cell.date) ?? 0;
+          const published = counts.get(cell.date) ?? 0;
+          const planned = plannedCounts.get(cell.date) ?? EMPTY_PLANNED;
           const isSelected = cell.date === selected;
-          const label = upcomingCounts
-            ? `${cell.date}, ${count} published ${count === 1 ? "post" : "posts"}, ${upcoming} upcoming`
-            : `${cell.date}, ${count} published ${count === 1 ? "post" : "posts"}`;
           return (
             <button
               key={cell.date}
               type="button"
               aria-pressed={isSelected}
-              aria-label={label}
+              aria-label={dayLabel(cell.date, published, planned)}
               onClick={() => onSelect(cell.date)}
-              className={`flex min-h-14 flex-col items-center justify-start rounded-md px-1 py-1.5 text-sm transition-colors hover:bg-muted ${
+              className={`flex min-h-16 flex-col items-center justify-start rounded-md px-1 py-1.5 text-sm transition-colors hover:bg-muted ${
                 isSelected ? "bg-primary/10 text-foreground" : ""
               } ${cell.inMonth ? "" : "text-muted-foreground/50"}`}
             >
               <span className="tabular-nums">{Number(cell.date.slice(8))}</span>
-              {count > 0 ? (
-                <span className="mt-1 rounded-full bg-primary px-1.5 text-[0.625rem] font-medium text-primary-foreground tabular-nums">
-                  {count}
-                </span>
-              ) : null}
-              {upcoming > 0 ? (
-                <span className="mt-1 rounded-full border border-dashed border-foreground/40 px-1.5 text-[0.625rem] font-medium text-muted-foreground tabular-nums">
-                  {upcoming}
-                </span>
-              ) : null}
+              <DayMarks published={published} planned={planned} />
             </button>
           );
         })}
       </div>
+      <CalendarLegend />
       {pending ? (
         <p className="px-1 pt-3 text-sm text-muted-foreground">
-          Loading published posts…
-        </p>
-      ) : null}
-      {upcomingPending ? (
-        <p className="px-1 pt-1 text-sm text-muted-foreground">
-          Loading drafts and scheduled posts…
+          Loading posts…
         </p>
       ) : null}
     </div>
@@ -92,43 +75,45 @@ export function DayList({
   day,
   timeZone,
   posts,
-  upcoming,
+  planned,
   pending,
 }: {
   day: string | null;
   timeZone: string;
   posts: LivePost[];
-  upcoming?: UpcomingPost[];
+  planned: UpcomingPost[];
   pending: boolean;
 }) {
+  const items = dayItems(posts, planned);
   return (
     <section className="space-y-3">
       <h2 className="text-sm font-medium">
-        {day ? formatDayHeading(day) : "Published posts"}
+        {day ? formatDayHeading(day) : "Posts"}
       </h2>
-      {posts.length === 0 && !pending ? (
+      {items.length === 0 && !pending ? (
         <EmptyState
           variant="plain"
-          title="Nothing published this day"
+          title="Nothing on this day"
           description="Pick another day, or move to a month that has posts."
         />
       ) : (
         <div className="space-y-3">
-          {posts.map((post) => (
-            <PostCard key={post.id} post={post} timeZone={timeZone} />
-          ))}
+          {pending && items.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Loading posts…</p>
+          ) : null}
+          {items.map((item) =>
+            item.kind === "published" ? (
+              <PostCard key={item.post.id} post={item.post} timeZone={timeZone} />
+            ) : (
+              <UpcomingCard
+                key={item.post.id}
+                post={item.post}
+                timeZone={timeZone}
+              />
+            ),
+          )}
         </div>
       )}
-      {upcoming && upcoming.length > 0 ? (
-        <div className="space-y-3">
-          <h3 className="text-sm font-medium text-muted-foreground">
-            Drafts and scheduled
-          </h3>
-          {upcoming.map((post) => (
-            <UpcomingCard key={post.id} post={post} dashed />
-          ))}
-        </div>
-      ) : null}
     </section>
   );
 }
@@ -151,6 +136,7 @@ function PostCard({ post, timeZone }: { post: LivePost; timeZone: string }) {
     <article className="space-y-3 rounded-xl border border-border bg-card p-4">
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="outline">{channel}</Badge>
+        <Badge>Published</Badge>
         <time
           dateTime={post.publishDate}
           className="text-xs text-muted-foreground"
@@ -229,8 +215,128 @@ export function countByDay(posts: LivePost[], timeZone: string) {
   return countDays(posts, timeZone);
 }
 
-export function countUpcomingByDay(posts: UpcomingPost[], timeZone: string) {
-  return countDays(posts, timeZone);
+export type PlannedDayCount = {
+  draft: number;
+  scheduled: number;
+  error: number;
+};
+
+const EMPTY_PLANNED: PlannedDayCount = { draft: 0, scheduled: 0, error: 0 };
+
+export function countPlannedByDay(posts: UpcomingPost[], timeZone: string) {
+  const counts = new Map<string, PlannedDayCount>();
+  for (const post of posts) {
+    const key = dayKey(post.publishDate, timeZone);
+    if (!key) continue;
+    const current = counts.get(key) ?? { ...EMPTY_PLANNED };
+    if (post.state === "DRAFT") current.draft += 1;
+    else if (post.state === "QUEUE") current.scheduled += 1;
+    else current.error += 1;
+    counts.set(key, current);
+  }
+  return counts;
+}
+
+function DayMarks({
+  published,
+  planned,
+}: {
+  published: number;
+  planned: PlannedDayCount;
+}) {
+  return (
+    <span className="mt-1 flex flex-wrap items-center justify-center gap-0.5">
+      {published > 0 ? (
+        <span className="rounded-full bg-primary px-1.5 text-[0.625rem] font-medium text-primary-foreground tabular-nums">
+          {published}
+        </span>
+      ) : null}
+      {planned.draft > 0 ? (
+        <span className="rounded-full border border-dashed border-foreground/45 px-1.5 text-[0.625rem] font-medium text-muted-foreground tabular-nums">
+          {planned.draft}
+        </span>
+      ) : null}
+      {planned.scheduled > 0 ? (
+        <span className="rounded-full border border-info/60 bg-info/15 px-1.5 text-[0.625rem] font-medium text-info tabular-nums">
+          {planned.scheduled}
+        </span>
+      ) : null}
+      {planned.error > 0 ? (
+        <span className="rounded-full border border-destructive/50 bg-destructive/10 px-1.5 text-[0.625rem] font-medium text-destructive tabular-nums">
+          {planned.error}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+function CalendarLegend() {
+  return (
+    <ul className="flex flex-wrap gap-x-4 gap-y-1 px-1 pt-3 text-xs text-muted-foreground">
+      <li className="flex items-center gap-1.5">
+        <span aria-hidden className="size-2.5 rounded-full bg-primary" />
+        Published
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span
+          aria-hidden
+          className="size-2.5 rounded-full border border-dashed border-foreground/50"
+        />
+        Draft
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span
+          aria-hidden
+          className="size-2.5 rounded-full border border-info/60 bg-info/20"
+        />
+        Scheduled
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span
+          aria-hidden
+          className="size-2.5 rounded-full border border-destructive/50 bg-destructive/20"
+        />
+        Error
+      </li>
+    </ul>
+  );
+}
+
+function dayLabel(date: string, published: number, planned: PlannedDayCount) {
+  const parts = [date];
+  if (published > 0) {
+    parts.push(
+      `${published} published ${published === 1 ? "post" : "posts"}`,
+    );
+  }
+  if (planned.draft > 0) {
+    parts.push(`${planned.draft} ${planned.draft === 1 ? "draft" : "drafts"}`);
+  }
+  if (planned.scheduled > 0) parts.push(`${planned.scheduled} scheduled`);
+  if (planned.error > 0) {
+    parts.push(
+      `${planned.error} ${planned.error === 1 ? "error" : "errors"}`,
+    );
+  }
+  if (parts.length === 1) parts.push("no posts");
+  return parts.join(", ");
+}
+
+type DayItem =
+  | { kind: "published"; post: LivePost }
+  | { kind: "planned"; post: UpcomingPost };
+
+function dayItems(posts: LivePost[], planned: UpcomingPost[]): DayItem[] {
+  const items: DayItem[] = [
+    ...posts.map((post): DayItem => ({ kind: "published", post })),
+    ...planned.map((post): DayItem => ({ kind: "planned", post })),
+  ];
+  return sort(
+    items,
+    (a, b) =>
+      a.post.publishDate.localeCompare(b.post.publishDate) ||
+      a.post.id.localeCompare(b.post.id),
+  );
 }
 
 function countDays(posts: Array<{ publishDate: string }>, timeZone: string) {
