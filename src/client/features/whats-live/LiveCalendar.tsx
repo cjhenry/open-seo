@@ -103,7 +103,11 @@ export function DayList({
           ) : null}
           {items.map((item) =>
             item.kind === "published" ? (
-              <PostCard key={item.post.id} post={item.post} timeZone={timeZone} />
+              <PostCard
+                key={item.post.id}
+                post={item.post}
+                timeZone={timeZone}
+              />
             ) : (
               <UpcomingCard
                 key={item.post.id}
@@ -270,7 +274,7 @@ function DayMarks({
   );
 }
 
-function CalendarLegend() {
+export function CalendarLegend() {
   return (
     <ul className="flex flex-wrap gap-x-4 gap-y-1 px-1 pt-3 text-xs text-muted-foreground">
       <li className="flex items-center gap-1.5">
@@ -305,26 +309,29 @@ function CalendarLegend() {
 function dayLabel(date: string, published: number, planned: PlannedDayCount) {
   const parts = [date];
   if (published > 0) {
-    parts.push(
-      `${published} published ${published === 1 ? "post" : "posts"}`,
-    );
+    parts.push(`${published} published ${published === 1 ? "post" : "posts"}`);
   }
   if (planned.draft > 0) {
     parts.push(`${planned.draft} ${planned.draft === 1 ? "draft" : "drafts"}`);
   }
   if (planned.scheduled > 0) parts.push(`${planned.scheduled} scheduled`);
   if (planned.error > 0) {
-    parts.push(
-      `${planned.error} ${planned.error === 1 ? "error" : "errors"}`,
-    );
+    parts.push(`${planned.error} ${planned.error === 1 ? "error" : "errors"}`);
   }
   if (parts.length === 1) parts.push("no posts");
   return parts.join(", ");
 }
 
-type DayItem =
+export type DayItem =
   | { kind: "published"; post: LivePost }
   | { kind: "planned"; post: UpcomingPost };
+
+export function calendarEntries(
+  posts: LivePost[],
+  planned: UpcomingPost[],
+): DayItem[] {
+  return dayItems(posts, planned);
+}
 
 function dayItems(posts: LivePost[], planned: UpcomingPost[]): DayItem[] {
   const items: DayItem[] = [
@@ -365,15 +372,6 @@ export function resolveSelected(
     return today;
   }
   return calendar.cells.find((cell) => cell.inMonth)?.date ?? null;
-}
-
-export function shiftMonth(month: string, amount: number): string {
-  const match = /^(\d{4})-(\d{2})$/.exec(month);
-  if (!match) return month;
-  const shifted = new Date(
-    Date.UTC(Number(match[1]), Number(match[2]) - 1 + amount, 1),
-  );
-  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
 function formatWhen(iso: string, timeZone: string): string {

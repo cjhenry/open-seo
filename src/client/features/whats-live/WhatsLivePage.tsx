@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Info } from "lucide-react";
+import { useMemo, useState } from "react";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { getRouteApi } from "@tanstack/react-router";
+import { Info } from "lucide-react";
 import { PageHeader } from "@/client/components/PageHeader";
 import { EmptyState } from "@/client/components/EmptyState";
 import { QueryError } from "@/client/components/QueryState";
@@ -16,16 +17,32 @@ import {
   whatsLiveUpcomingQueryOptions,
 } from "@/client/features/whats-live/whatsLiveQueries";
 import {
-  countByDay,
-  countPlannedByDay,
   DayList,
   MonthGrid,
+  countByDay,
+  countPlannedByDay,
   resolveSelected,
-  shiftMonth,
 } from "@/client/features/whats-live/LiveCalendar";
+import {
+  CalendarControls,
+  DayAgenda,
+  WeekColumns,
+  calendarViewTitle,
+} from "@/client/features/whats-live/CalendarViews";
+import { collectCalendarQueries } from "@/client/features/whats-live/calendarQueryState";
 import { UpcomingPosts } from "@/client/features/whats-live/UpcomingPosts";
+import {
+  monthsForCalendarView,
+  postsOnDays,
+  shiftCalendarDay,
+  shiftMonth,
+  weekDays,
+  type CalendarViewMode,
+} from "@/shared/calendarRange";
 import { calendarMonth, currentMonthKey, dayKey } from "@/shared/postiz";
 import { CAYMAN_TIME_ZONE, type UpcomingPost } from "@/shared/postizUpcoming";
+
+const whatsLiveRoute = getRouteApi("/_app/whats-live");
 
 function browserTimeZone(): string {
   try {
@@ -37,23 +54,51 @@ function browserTimeZone(): string {
 
 export function WhatsLivePage() {
   const timeZone = browserTimeZone();
+  const search = whatsLiveRoute.useSearch();
+  const navigate = whatsLiveRoute.useNavigate();
+  const calendarView = search.view ?? "month";
   const [month, setMonth] = useState(() => currentMonthKey(timeZone));
+  const [focusDay, setFocusDay] = useState(
+    () =>
+      dayKey(new Date().toISOString(), timeZone) ??
+      `${currentMonthKey(timeZone)}-01`,
+  );
   const [picked, setPicked] = useState<string | null>(null);
-  const [view, setView] = useState<"live" | "upcoming">("live");
+  const [tab, setTab] = useState<"live" | "upcoming">("live");
   const calendar = calendarMonth(month, timeZone);
-  const postsQuery = useQuery({
-    ...whatsLiveQueryOptions(month, timeZone),
-    enabled: calendar !== null,
+  const months = useMemo(
+    () => monthsForCalendarView(calendarView, month, focusDay),
+    [calendarView, month, focusDay],
+  );
+  const monthQueries = useQueries({
+    queries: months.map((key) => whatsLiveQueryOptions(key, timeZone)),
   });
   const upcomingQuery = useQuery({
     ...whatsLiveUpcomingQueryOptions(),
-    enabled: view === "upcoming",
+    enabled: tab === "upcoming",
   });
-  const posts = postsQuery.data?.status === "ok" ? postsQuery.data.posts : [];
+  const collected = collectCalendarQueries(monthQueries);
+  const visibleDays =
+    calendarView === "week"
+      ? (weekDays(focusDay) ?? [])
+      : calendarView === "day"
+        ? [focusDay]
+        : null;
+  const posts =
+    collected.status === "ok"
+      ? visibleDays
+        ? postsOnDays([collected.posts], visibleDays, timeZone)
+        : collected.posts
+      : [];
   const planned =
-    postsQuery.data?.status === "ok" ? postsQuery.data.planned : [];
+    collected.status === "ok"
+      ? visibleDays
+        ? postsOnDays([collected.planned], visibleDays, timeZone)
+        : collected.planned
+      : [];
   const upcoming =
     upcomingQuery.data?.status === "ok" ? upcomingQuery.data.posts : [];
+  const today = dayKey(new Date().toISOString(), timeZone);
   const selected = resolveSelected(calendar, picked, timeZone);
   const dayPosts = posts.filter(
     (post) => dayKey(post.publishDate, timeZone) === selected,
@@ -63,6 +108,55 @@ export function WhatsLivePage() {
   );
   const counts = countByDay(posts, timeZone);
   const plannedCounts = countPlannedByDay(planned, timeZone);
+  const label = calendarViewTitle(
+    calendarView,
+    focusDay,
+    calendar?.label ?? month,
+  );
+
+  function selectView(next: CalendarViewMode) {
+    if (next === calendarView) return;
+    if (calendarView === "month" && next !== "month") {
+      const day = resolveSelected(calendar, picked, timeZone);
+      if (day) setFocusDay(day);
+    }
+    if (next === "month") {
+      const nextMonth = focusDay.slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(nextMonth)) setMonth(nextMonth);
+      setPicked(focusDay);
+    }
+    void navigate({
+      search: (current) => ({
+        ...current,
+        view: next === "month" ? undefined : next,
+      }),
+      replace: true,
+    });
+  }
+
+  function step(amount: number) {
+    if (calendarView === "month") {
+      setMonth((current) => shiftMonth(current, amount));
+      return;
+    }
+    const delta = calendarView === "week" ? amount * 7 : amount;
+    setFocusDay((current) => shiftCalendarDay(current, delta) ?? current);
+  }
+
+  function goToday() {
+    if (!today) return;
+    setFocusDay(today);
+    setMonth(today.slice(0, 7));
+    setPicked(today);
+  }
+
+  function openDay(day: string) {
+    setFocusDay(day);
+    void navigate({
+      search: (current) => ({ ...current, view: "day" }),
+      replace: true,
+    });
+  }
 
   return (
     <div className="h-full overflow-auto px-4 py-4 pb-24 md:px-6 md:py-6 md:pb-8">
@@ -70,40 +164,25 @@ export function WhatsLivePage() {
         <PageHeader
           title="What's live"
           description={
-            view === "live"
+            tab === "live"
               ? `Published posts, drafts, scheduled posts, and errors on one calendar. Times shown in ${timeZone}. Read-only.`
               : `Drafts and scheduled posts for the next 30 days. Times shown in ${CAYMAN_TIME_ZONE}. Read-only.`
           }
           actions={
-            view === "live" && calendar ? (
-              <div className="flex items-center gap-1">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon-sm"
-                  aria-label="Previous month"
-                  onClick={() => setMonth(shiftMonth(month, -1))}
-                >
-                  <ChevronLeft />
-                </Button>
-                <span className="min-w-32 text-center text-sm font-medium">
-                  {calendar.label}
-                </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon-sm"
-                  aria-label="Next month"
-                  onClick={() => setMonth(shiftMonth(month, 1))}
-                >
-                  <ChevronRight />
-                </Button>
-              </div>
+            tab === "live" ? (
+              <CalendarControls
+                view={calendarView}
+                label={label}
+                onViewChange={selectView}
+                onPrevious={() => step(-1)}
+                onNext={() => step(1)}
+                onToday={goToday}
+              />
             ) : null
           }
         />
 
-        {postsQuery.data?.source === "fixture" ? (
+        {collected.source === "fixture" ? (
           <Alert variant="info">
             <Info />
             <AlertTitle>Sample posts</AlertTitle>
@@ -117,42 +196,60 @@ export function WhatsLivePage() {
         ) : null}
 
         <Tabs
-          value={view}
+          value={tab}
           onValueChange={(value) => {
-            setView(value === "upcoming" ? "upcoming" : "live");
+            setTab(value === "upcoming" ? "upcoming" : "live");
           }}
         >
           <TabsList aria-label="What's live">
             <TabsTrigger value="live">Calendar</TabsTrigger>
             <TabsTrigger value="upcoming">Upcoming</TabsTrigger>
           </TabsList>
-          {view === "upcoming" ? (
+          {tab === "upcoming" ? (
             <UpcomingView query={upcomingQuery} posts={upcoming} />
-          ) : postsQuery.isError ? (
+          ) : collected.isError ? (
             <QueryError
-              error={postsQuery.error}
+              error={collected.error}
               fallback="Couldn't load posts."
-              onRetry={() => void postsQuery.refetch()}
+              onRetry={collected.refetch}
             />
-          ) : postsQuery.data?.status === "unconfigured" ? (
+          ) : collected.status === "unconfigured" ? (
             <EmptyState
               title="Postiz is not connected"
               description="Set POSTIZ_API_URL to your Postiz API root, for example https://social.ict365.ky/api, and POSTIZ_WORK_API_KEY to the work key Postiz ops already uses. Or set POSTIZ_USE_FIXTURES=true to preview this calendar with sample posts."
             />
-          ) : postsQuery.data?.status === "error" ? (
+          ) : collected.status === "error" ? (
             <EmptyState
               kind="error"
               title="Couldn't load posts"
-              description={postsQuery.data.message}
+              description={collected.message}
               action={
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => void postsQuery.refetch()}
+                  onClick={collected.refetch}
                 >
                   Try again
                 </Button>
               }
+            />
+          ) : calendarView === "week" ? (
+            <WeekColumns
+              focusDay={focusDay}
+              timeZone={timeZone}
+              posts={posts}
+              planned={planned}
+              pending={collected.pending}
+              today={today}
+              onOpenDay={openDay}
+            />
+          ) : calendarView === "day" ? (
+            <DayAgenda
+              day={focusDay}
+              timeZone={timeZone}
+              posts={posts}
+              planned={planned}
+              pending={collected.pending}
             />
           ) : calendar ? (
             <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(18rem,0.85fr)]">
@@ -161,7 +258,7 @@ export function WhatsLivePage() {
                 selected={selected}
                 counts={counts}
                 plannedCounts={plannedCounts}
-                pending={postsQuery.isPending}
+                pending={collected.pending}
                 onSelect={setPicked}
               />
               <DayList
@@ -169,7 +266,7 @@ export function WhatsLivePage() {
                 timeZone={timeZone}
                 posts={dayPosts}
                 planned={dayPlanned}
-                pending={postsQuery.isPending}
+                pending={collected.pending}
               />
             </div>
           ) : null}
