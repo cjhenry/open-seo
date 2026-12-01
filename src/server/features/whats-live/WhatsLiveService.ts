@@ -1,5 +1,3 @@
-import { z } from "zod";
-import { readBoundedText } from "@/server/lib/scrape";
 import { getOptionalEnvValue } from "@/server/lib/runtime-env";
 import {
   calendarMonth,
@@ -9,10 +7,19 @@ import {
   type LivePost,
   type PostizPostRecord,
 } from "@/shared/postiz";
-
-const REQUEST_TIMEOUT_MS = 15_000;
-const CACHE_MS = 5 * 60 * 1000;
-const CACHE_LIMIT = 24;
+import {
+  toPlannedPosts,
+  toUpcomingPosts,
+  upcomingFetchWindow,
+  upcomingWindow,
+  type UpcomingPost,
+} from "@/shared/postizUpcoming";
+import {
+  POSTIZ_LIST_CACHE_MS,
+  PostizRequestError,
+  fetchPostizPosts,
+  postizPublicRoot,
+} from "@/server/features/whats-live/postizClient";
 
 type WhatsLiveResult = {
   status: "ok" | "unconfigured" | "error";
@@ -20,26 +27,25 @@ type WhatsLiveResult = {
   month: string;
   timeZone: string;
   posts: LivePost[];
+  /** Drafts, scheduled posts, and errors in the same month window. */
+  planned: UpcomingPost[];
   message: string | null;
 };
 
-const rawPostSchema = z.object({
-  id: z.string().min(1),
-  content: z.string().nullish(),
-  publishDate: z.string().min(1),
-  releaseURL: z.string().nullish(),
-  releaseUrl: z.string().nullish(),
-  state: z.string(),
-  settings: z.unknown().optional(),
-  integration: z
-    .object({
-      providerIdentifier: z.string().nullish(),
-      name: z.string().nullish(),
-    })
-    .nullish(),
-});
+type WhatsLiveUpcomingResult = {
+  status: "ok" | "unconfigured" | "error";
+  source: "live" | "fixture" | "unconfigured" | "error";
+  timeZone: "America/Cayman";
+  range: { startIso: string; endIso: string };
+  posts: UpcomingPost[];
+  message: string | null;
+};
 
-const cache = new Map<string, { at: number; posts: LivePost[] }>();
+/**
+ * Preview links for the office fixture drafts. Live mode uses the origin of
+ * POSTIZ_API_URL instead, and never calls this host.
+ */
+const FIXTURE_PREVIEW_ORIGIN = "https://social.ict365.ky";
 
 export const WhatsLiveService = {
   async list(input: {
@@ -54,51 +60,133 @@ export const WhatsLiveService = {
         month: input.month,
         timeZone: input.timeZone,
         posts: [],
+        planned: [],
         message: "Choose a valid month and time zone.",
       };
     }
 
     const config = await readConfig();
     if (config.mode === "invalid-url") {
-      return result(month, "error", "error", [], postizUrlMessage());
+      return emptyResult(month, "error", "error", postizUrlMessage());
     }
     if (config.mode === "incomplete") {
-      return result(
+      return emptyResult(
         month,
         "error",
         "error",
+        "Set both POSTIZ_API_URL and POSTIZ_WORK_API_KEY. The key is the existing Postiz work key.",
+      );
+    }
+    if (config.mode === "unconfigured") {
+      return emptyResult(
+        month,
+        "unconfigured",
+        "unconfigured",
+        "Set POSTIZ_API_URL and POSTIZ_WORK_API_KEY to read published posts.",
+      );
+    }
+    if (config.mode === "fixture") {
+      const records = fixtureRecords(month);
+      return result(month, "ok", "fixture", {
+        posts: toPublishedLivePosts(records),
+        planned: plannedInMonth(records, month, FIXTURE_PREVIEW_ORIGIN),
+        message: null,
+      });
+    }
+
+    try {
+      const records = await fetchPostizPosts(
+        config,
+        month.startIso,
+        month.endIso,
+      );
+      return result(month, "ok", "live", {
+        posts: toPublishedLivePosts(records),
+        planned: plannedInMonth(records, month, new URL(config.apiRoot).origin),
+        message: null,
+      });
+    } catch (error) {
+      const message = postizErrorMessage(error);
+      console.warn(`[whats-live] ${message}`);
+      return emptyResult(month, "error", "error", message);
+    }
+  },
+
+  /**
+   * Drafts, scheduled posts, and errors from now through the next 30 days.
+   * Read-only: the only Postiz call is GET /posts.
+   */
+  async listUpcoming(input?: { now?: Date }): Promise<WhatsLiveUpcomingResult> {
+    const now = input?.now ?? new Date();
+    if (Number.isNaN(now.getTime())) {
+      return upcomingResult(
+        "error",
+        "error",
+        { startIso: "", endIso: "" },
+        [],
+        "Choose a valid date.",
+      );
+    }
+    const range = upcomingWindow(now);
+    const config = await readConfig();
+    if (config.mode === "invalid-url") {
+      return upcomingResult("error", "error", range, [], postizUrlMessage());
+    }
+    if (config.mode === "incomplete") {
+      return upcomingResult(
+        "error",
+        "error",
+        range,
         [],
         "Set both POSTIZ_API_URL and POSTIZ_WORK_API_KEY. The key is the existing Postiz work key.",
       );
     }
     if (config.mode === "unconfigured") {
-      return result(
-        month,
+      return upcomingResult(
         "unconfigured",
         "unconfigured",
+        range,
         [],
-        "Set POSTIZ_API_URL and POSTIZ_WORK_API_KEY to read published posts.",
+        "Set POSTIZ_API_URL and POSTIZ_WORK_API_KEY to read drafts and scheduled posts.",
       );
     }
     if (config.mode === "fixture") {
-      return result(month, "ok", "fixture", fixturePosts(month), null);
+      return upcomingResult(
+        "ok",
+        "fixture",
+        range,
+        toUpcomingPosts(fixtureUpcomingRecords(), {
+          now,
+          previewOrigin: FIXTURE_PREVIEW_ORIGIN,
+        }),
+        null,
+      );
     }
 
     try {
-      return result(
-        month,
+      const previewOrigin = new URL(config.apiRoot).origin;
+      const fetchWindow = upcomingFetchWindow(now, POSTIZ_LIST_CACHE_MS);
+      return upcomingResult(
         "ok",
         "live",
-        await fetchPublished(config, month),
+        range,
+        toUpcomingPosts(
+          await fetchPostizPosts(
+            config,
+            fetchWindow.startIso,
+            fetchWindow.endIso,
+          ),
+          {
+            now,
+            previewOrigin,
+          },
+        ),
         null,
       );
     } catch (error) {
-      const message =
-        error instanceof PostizRequestError
-          ? error.message
-          : "Postiz could not be reached. Check POSTIZ_API_URL.";
+      const message = postizErrorMessage(error);
       console.warn(`[whats-live] ${message}`);
-      return result(month, "error", "error", [], message);
+      return upcomingResult("error", "error", range, [], message);
     }
   },
 };
@@ -123,111 +211,7 @@ async function readConfig(): Promise<
   return { mode: "unconfigured" };
 }
 
-async function fetchPublished(
-  config: { apiRoot: string; apiKey: string },
-  month: CalendarMonth,
-): Promise<LivePost[]> {
-  const url = new URL(`${config.apiRoot}/posts`);
-  url.searchParams.set("startDate", month.startIso);
-  url.searchParams.set("endDate", month.endIso);
-  const cacheKey = `${config.apiRoot}|${month.startIso}|${month.endIso}`;
-  const cached = readCache(cacheKey);
-  if (cached) return cached;
-
-  const response = await fetch(url, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      // Postiz expects the work key itself, not a Bearer token.
-      Authorization: config.apiKey,
-    },
-    redirect: "manual",
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
-
-  if (response.status >= 300 && response.status < 400) {
-    throw new PostizRequestError(
-      "Postiz redirected the request. Check POSTIZ_API_URL.",
-    );
-  }
-  if (response.status === 401 || response.status === 403) {
-    throw new PostizRequestError(
-      "Postiz rejected POSTIZ_WORK_API_KEY. Use the existing work key.",
-    );
-  }
-  if (response.status === 429) {
-    throw new PostizRequestError(
-      "Postiz rate limit reached (30 requests an hour). Try again in a little while.",
-    );
-  }
-  if (!response.ok) {
-    throw new PostizRequestError(
-      "Postiz could not be reached. Check POSTIZ_API_URL.",
-    );
-  }
-
-  const text = await readBoundedText(response);
-  let body: unknown;
-  try {
-    body = JSON.parse(text ?? "");
-  } catch {
-    throw new PostizRequestError("Postiz returned an unexpected response.");
-  }
-  const records = parsePostRecords(body);
-  if (!records) {
-    throw new PostizRequestError("Postiz returned an unexpected response.");
-  }
-  const posts = toPublishedLivePosts(records);
-  writeCache(cacheKey, posts);
-  return posts;
-}
-
-/**
- * `POSTIZ_API_URL` is the API root (`https://host/api`). A root that already
- * ends in `/public/v1` is used as-is. The office Postiz root is
- * `https://social.ict365.ky/api`. This URL is operator configuration, including
- * a Postiz on a private host, so it is not sent through the public crawl gateway.
- */
-function postizPublicRoot(apiUrl: string): string | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(apiUrl.trim());
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-  if (parsed.username || parsed.password) return null;
-  const path = parsed.pathname.replace(/\/+$/, "");
-  const root = path.endsWith("/public/v1") ? path : `${path}/public/v1`;
-  return `${parsed.origin}${root}`;
-}
-
-function parsePostRecords(body: unknown): PostizPostRecord[] | null {
-  const list = Array.isArray(body)
-    ? body
-    : isRecord(body) && Array.isArray(body.posts)
-      ? body.posts
-      : null;
-  if (!list) return null;
-  const records: PostizPostRecord[] = [];
-  for (const item of list) {
-    const parsed = rawPostSchema.safeParse(item);
-    if (!parsed.success) continue;
-    records.push({
-      id: parsed.data.id,
-      content: parsed.data.content ?? "",
-      publishDate: parsed.data.publishDate,
-      releaseUrl: parsed.data.releaseURL ?? parsed.data.releaseUrl ?? null,
-      state: parsed.data.state,
-      settings: parsed.data.settings ?? null,
-      provider: parsed.data.integration?.providerIdentifier ?? null,
-      channelName: parsed.data.integration?.name ?? null,
-    });
-  }
-  return records;
-}
-
-function fixturePosts(month: CalendarMonth): LivePost[] {
+function fixtureRecords(month: CalendarMonth): PostizPostRecord[] {
   const [year, monthNumber] = month.month.split("-").map(Number);
   const at = (day: number, hour: number) =>
     zonedTimeToUtc({
@@ -238,7 +222,17 @@ function fixturePosts(month: CalendarMonth): LivePost[] {
       minute: 0,
       timeZone: month.timeZone,
     }).toISOString();
-  return toPublishedLivePosts([
+  return [
+    {
+      id: "fixture-day-one",
+      state: "PUBLISHED",
+      publishDate: at(1, 9),
+      content: "Already live: a short note from the office.",
+      releaseUrl: "https://www.facebook.com/example/posts/day-one",
+      settings: null,
+      provider: "facebook",
+      channelName: "Example Page",
+    },
     {
       id: "fixture-facebook",
       state: "PUBLISHED",
@@ -276,13 +270,53 @@ function fixturePosts(month: CalendarMonth): LivePost[] {
       id: "fixture-draft",
       state: "DRAFT",
       publishDate: at(3, 11),
-      content: "This draft must not appear on the calendar.",
+      content: "A draft for later in the week.",
       releaseUrl: null,
       settings: null,
       provider: "facebook",
       channelName: "Example Page",
     },
-  ]);
+    ...fixtureUpcomingRecords(),
+  ];
+}
+
+function plannedInMonth(
+  records: PostizPostRecord[],
+  month: CalendarMonth,
+  previewOrigin: string,
+): UpcomingPost[] {
+  return toPlannedPosts(records, {
+    start: new Date(month.startIso),
+    end: new Date(month.endIso),
+    previewOrigin,
+  });
+}
+
+/** Office drafts used when Postiz cannot be reached and fixtures are on. */
+function fixtureUpcomingRecords(): PostizPostRecord[] {
+  const caption = "<p>Is it official? Check before you click.</p>";
+  return [
+    {
+      id: "cmx4qiy0w0006lmajjdvxpghr",
+      state: "DRAFT",
+      publishDate: "2026-12-01T21:00:00.000Z",
+      content: caption,
+      releaseUrl: null,
+      settings: null,
+      provider: "facebook",
+      channelName: "ICT 365",
+    },
+    {
+      id: "cmx4oqj5w0000lmaj1n4c09n0",
+      state: "DRAFT",
+      publishDate: "2026-12-01T22:00:00.000Z",
+      content: caption,
+      releaseUrl: null,
+      settings: null,
+      provider: "linkedin-page",
+      channelName: "ICT365",
+    },
+  ];
 }
 
 function fixturesEnabled(value: string | undefined): boolean {
@@ -297,42 +331,53 @@ function result(
   month: CalendarMonth,
   status: WhatsLiveResult["status"],
   source: WhatsLiveResult["source"],
-  posts: LivePost[],
-  message: string | null,
+  fields: {
+    posts: LivePost[];
+    planned: UpcomingPost[];
+    message: string | null;
+  },
 ): WhatsLiveResult {
   return {
     status,
     source,
     month: month.month,
     timeZone: month.timeZone,
+    ...fields,
+  };
+}
+
+function emptyResult(
+  month: CalendarMonth,
+  status: WhatsLiveResult["status"],
+  source: WhatsLiveResult["source"],
+  message: string,
+): WhatsLiveResult {
+  return result(month, status, source, {
+    posts: [],
+    planned: [],
+    message,
+  });
+}
+
+function upcomingResult(
+  status: WhatsLiveUpcomingResult["status"],
+  source: WhatsLiveUpcomingResult["source"],
+  range: WhatsLiveUpcomingResult["range"],
+  posts: UpcomingPost[],
+  message: string | null,
+): WhatsLiveUpcomingResult {
+  return {
+    status,
+    source,
+    timeZone: "America/Cayman",
+    range,
     posts,
     message,
   };
 }
 
-function readCache(key: string): LivePost[] | null {
-  // Vitest reuses this module, so a cached month would leak between tests.
-  if (process.env.VITEST) return null;
-  const hit = cache.get(key);
-  if (!hit || Date.now() - hit.at > CACHE_MS) return null;
-  return hit.posts;
-}
-
-function writeCache(key: string, posts: LivePost[]) {
-  if (process.env.VITEST) return;
-  cache.set(key, { at: Date.now(), posts });
-  if (cache.size <= CACHE_LIMIT) return;
-  const oldest = cache.keys().next().value;
-  if (oldest) cache.delete(oldest);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-class PostizRequestError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "PostizRequestError";
-  }
+function postizErrorMessage(error: unknown): string {
+  return error instanceof PostizRequestError
+    ? error.message
+    : "Postiz could not be reached. Check POSTIZ_API_URL.";
 }
