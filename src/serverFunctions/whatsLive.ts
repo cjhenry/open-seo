@@ -12,3 +12,7 @@ export const getWhatsLivePosts = createServerFn({ method: "POST" })
   .middleware(requireAuthenticatedContext)
   .validator(whatsLiveInputSchema)
   .handler(({ data }) => WhatsLiveService.list(data));
+
+export const getWhatsLiveUpcoming = createServerFn({ method: "GET" })
+  .middleware(requireAuthenticatedContext)
+  .handler(() => WhatsLiveService.listUpcoming());

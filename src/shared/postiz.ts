@@ -194,20 +194,24 @@ export function zonedTimeToUtc(input: {
 }
 
 function toLivePost(record: PostizPostRecord): LivePost {
-  const provider = record.provider?.trim() || "";
-  const label = channelLabel(provider);
-  const name = record.channelName?.trim() || label;
   const releaseUrl = httpUrl(record.releaseUrl);
   const trackedLinks = trackedDestinations(record, releaseUrl);
   return {
     id: record.id,
     content: record.content,
     publishDate: record.publishDate,
-    channel: { provider, label, name },
+    channel: channelOf(record),
     releaseUrl,
     releaseUtm: releaseUrl ? readUtms(releaseUrl) : null,
     trackedLinks,
   };
+}
+
+export function channelOf(record: PostizPostRecord): LivePost["channel"] {
+  const provider = record.provider?.trim() || "";
+  const label = channelLabel(provider);
+  const name = record.channelName?.trim() || label;
+  return { provider, label, name };
 }
 
 function trackedDestinations(
@@ -269,7 +273,7 @@ function readUtms(rawUrl: string): PostizUtm | null {
   return found;
 }
 
-function httpUrl(value: string | null | undefined): string | null {
+export function httpUrl(value: string | null | undefined): string | null {
   if (!value) return null;
   try {
     const url = new URL(value.trim());
